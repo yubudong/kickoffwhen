@@ -1,0 +1,11 @@
+import { beforeEach,expect,test,vi } from 'vitest';
+const mock=vi.hoisted(()=>({actor:vi.fn(),service:vi.fn(),list:vi.fn()}));
+vi.mock('next/headers',()=>({headers:async()=>new Headers()}));
+vi.mock('next/navigation',()=>({redirect:(path:string)=>{throw new Error('NEXT_REDIRECT:'+path)},notFound:()=>{throw new Error('NEXT_NOT_FOUND')}}));
+vi.mock('@/modules/devices/child-actor',()=>({requireChildActor:mock.actor}));
+vi.mock('@/modules/engagement/achievement-service',()=>({createAchievementService:mock.service}));
+vi.mock('@/components/engagement/achievement-board',()=>({AchievementBoard:()=>null}));
+import ChildAchievementPage from '@/app/(child)/child/achievement-rewards/page';
+beforeEach(()=>{vi.clearAllMocks();mock.service.mockReturnValue({list:mock.list});mock.list.mockResolvedValue({items:[],counts:{pending:0,needsInfo:0,approved:0},limit:100})});
+test('没有有效孩子会话时正常跳转，不读取申请或把预期失效当服务器错误',async()=>{mock.actor.mockRejectedValue(new Error('CHILD_SESSION_INVALID'));await expect(ChildAchievementPage({searchParams:Promise.resolve({})} as never)).rejects.toThrow('NEXT_REDIRECT:/child/switch');expect(mock.service).not.toHaveBeenCalled()});
+test('真实服务错误仍抛出，有效会话可打开自己的申请列表',async()=>{mock.actor.mockRejectedValueOnce(new Error('DATABASE_UNAVAILABLE'));await expect(ChildAchievementPage({searchParams:Promise.resolve({})} as never)).rejects.toThrow('DATABASE_UNAVAILABLE');mock.actor.mockResolvedValue({role:'child',familyId:crypto.randomUUID(),childId:crypto.randomUUID(),deviceId:crypto.randomUUID()});await expect(ChildAchievementPage({searchParams:Promise.resolve({})} as never)).resolves.toBeTruthy();expect(mock.list).toHaveBeenCalledOnce()});
