@@ -1,3 +1,4 @@
+import { achievementRequests } from './achievement-schema';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db, type DbTransaction } from '@/db/client';
 import type { GuardianActor } from '@/modules/auth/actor';
@@ -29,7 +30,8 @@ export function createParentWorkflows(database: typeof db | DbTransaction = db) 
     const [rc]=await database.select({pending:sql<number>`count(*) filter (where status='pending')::int`,approved:sql<number>`count(*) filter (where status='approved')::int`}).from(rewardRequests).where(requestScope);
     const [pc]=await database.select({n:sql<number>`count(*)::int`}).from(dictationSubmissions).innerJoin(dictationSessions,eq(dictationSessions.id,dictationSubmissions.sessionId)).innerJoin(learningTasks,eq(learningTasks.id,dictationSessions.taskId)).where(photoScope);
     const [kc]=await database.select({n:sql<number>`count(*)::int`}).from(keyboardAttempts).innerJoin(dictationSessions,eq(dictationSessions.id,keyboardAttempts.sessionId)).innerJoin(learningTasks,eq(learningTasks.id,dictationSessions.taskId)).where(and(eq(keyboardAttempts.familyId,actor.familyId),eq(keyboardAttempts.status,'pending'),eq(dictationSessions.status,'active'),eq(learningTasks.status,'active')));
-    return {tasks,requests,photos,keyboardPending:kc.n,counts:{tasks:tc.n,pending:rc.pending,approved:rc.approved,photos:pc.n}};
+    const [ac]=await database.select({n:sql<number>`count(*)::int`}).from(achievementRequests).where(and(eq(achievementRequests.familyId,actor.familyId),eq(achievementRequests.status,'pending')));
+    return {tasks,requests,photos,achievementPending:ac.n,keyboardPending:kc.n,counts:{tasks:tc.n,pending:rc.pending,approved:rc.approved,photos:pc.n}};
   }
   return {family,actions};
 }

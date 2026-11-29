@@ -1,3 +1,4 @@
+import { createAchievementService } from '@/modules/engagement/achievement-service';
 import { and, eq, sql, asc, ne, inArray, gte, lte } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type DbTransaction } from '@/db/client';
@@ -217,7 +218,7 @@ export function createTodoService(database: Database = db, clock: () => Date = (
         const [page]=await database.select({id:homeworkPages.attachmentId,mimeType:homeworkPages.mimeType,byteSize:homeworkPages.byteSize}).from(homeworkPages).innerJoin(todoSubmissions,eq(todoSubmissions.id,homeworkPages.submissionId)).innerJoin(todoTasks,eq(todoTasks.id,todoSubmissions.todoId)).where(and(scope(actor),eq(homeworkPages.attachmentId,id))).limit(1);
         if(page)return page;
         const [upload]=await database.select({id:homeworkUploads.id,mimeType:homeworkUploads.mimeType,byteSize:homeworkUploads.byteSize}).from(homeworkUploads).where(and(eq(homeworkUploads.id,id),eq(homeworkUploads.familyId,actor.familyId),actor.role==='child'?eq(homeworkUploads.childId,actor.childId):undefined)).limit(1);
-        if(!upload)throw new Error('TODO_NOT_FOUND');return upload;
+        if(upload)return upload;try{return await createAchievementService(database).attachment(actor,id)}catch{throw new Error('TODO_NOT_FOUND')}
     }
     return { create, updateManual, configureRewards, cancelManual, list, submit, review, attachment };
 }

@@ -16,3 +16,5 @@ export * from "@/modules/dictation/keyboard-schema";
 export * from "@/modules/todos/homework-schema";
 
 export * from "@/modules/todos/template-schema";
+
+export * from "@/modules/engagement/achievement-schema";
