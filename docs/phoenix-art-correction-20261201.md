@@ -5,3 +5,13 @@
 修正版仍为512×512 WebP（34,516字节），SHA-256 `935c8f3764c794e6cad21d31c906aa33ec1ccc3491f50b19076cbd2c047ea81c`。旧路径也替换为修正内容；实际伙伴解析器改用新地址`/pets/v2/phoenix-2-two-feet.webp`，避免浏览器或Next优化图片缓存继续展示旧图。其余伙伴及年龄/化形映射保持。
 
 这是素材与单处图片路径更新，不调整伙伴年龄、成长值、钱包、任务或任何数据库记录，不运行数据库迁移。类型/lint、334项单元验证（含70种素材存在与格式检查）通过。发布采用独立镜像，候选环境检查两条图片地址的原始字节、全部70种伙伴解析和384px优化图；正式切换保存最新时点备份并核对数据/媒体保持。
+
+## 发布验收
+
+2026-12-01 22:11:11（Asia/Singapore）上线。功能提交`63c7bca`，PR #11合并main，PR及合并检查通过。镜像`family-learning:20261201-phoenix-art`，镜像ID`sha256:05852da10c7504e9e8590b2e7dbbb7440eb8ba3eb2ab94d78afd26324a0c0302`，源码包SHA-256 `a331f83bfb0860fbb1edc56a0b19bcd18c1a4c995c97d416c224e20e16af0467`。
+
+候选镜像70种伙伴素材均返回源文件原字节；新/旧两条凤凰地址哈希一致，384×384优化图解码正常。公网新地址、旧地址、优化图、ready均200，原图SHA-256与本地修正版一致。生产文件与源码逐项核对，Web healthy、Worker running、无重启和错误日志。
+
+发布目录`/root/family-learning/releases/20261201-phoenix-art`；备份`/root/backups/kickoffwhen/20261201-phoenix-art-rehearsal`和`/root/backups/kickoffwhen/20261201-phoenix-art-cutover`。隔离恢复及正式切换均核对63表旧记录/列指纹和514个媒体文件保持，仍33个迁移，没有执行迁移命令。保留25,503卡片、89历史任务奖励/102历史任务积分合计、2伙伴/3记忆及当前钱包/申请/成长记录。隔离资源已精确清理，生产及备份保留，Caddy不变。
+
+以GitHub main和`.worktrees/habits-pets`为准，不用旧主目录覆盖线上。刷新伙伴页即可使用新素材；不要把文件名改回旧URL，否则可能重新命中客户端旧图片缓存。
