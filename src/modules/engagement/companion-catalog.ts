@@ -44,6 +44,8 @@ export function companionAsset(species: Species, stage: number, appearance = 'an
   const available = humanStylesFor(species);
   const requested = humanStyle === 'girl' ? 'girl' : 'boy';
   const style = available.includes(requested) ? requested : available[0] ?? 'boy';
+  // A new URL also replaces any optimized-image cache of the old three-foot illustration.
+  if (species === 'phoenix' && safeStage === 2) return '/pets/v2/phoenix-2-two-feet.webp';
   return `/pets/v2/${species}-${safeStage}${human ? `-human-${style}` : ''}.webp`;
 }
 export function legacyStageToCurrent(stage: number) {
