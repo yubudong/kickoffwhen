@@ -1,0 +1,2 @@
+ALTER TABLE "family_reward_requests" ADD COLUMN "quantity" integer DEFAULT 1 NOT NULL;--> statement-breakpoint
+ALTER TABLE "family_reward_requests" ADD CONSTRAINT "reward_request_quantity" CHECK ("family_reward_requests"."quantity" > 0 and "family_reward_requests"."price" % "family_reward_requests"."quantity" = 0);

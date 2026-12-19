@@ -6,6 +6,7 @@ import type { EngagementView } from '@/modules/engagement/types';
 import { shopItems, speciesNames, stageNames } from '@/modules/engagement/rules';
 import { todayShanghai } from '@/modules/todos/validation';
 import { CompanionArt } from './companion-art';
+import { RewardCard } from './reward-card';
 import { HabitEditor } from './habit-editor';
 import './parent-workflows.css';
 import { CompanionPanel } from './companion-panel';
@@ -19,6 +20,14 @@ const money = (n: number) => n.toLocaleString('zh-CN');
 const time = (v: string) => new Date(v).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 const requestLabels: Record<string, string> = { pending: '等待批准', approved: '待兑现', completed: '已兑现', rejected: '已拒绝', cancelled: '已取消' };
 const entryLabels: Record<string, string> = { manual_adjustment: '家长调整', historical_points: '历史积分转入', task_reward: '完成任务', achievement_reward:'成长奖励', purchase: '购买物品', feed: '投喂成长', hold: '申请兑换', approve: '批准兑换', reject: '拒绝申请', cancel: '取消兑换', complete: '奖励兑现', activate: '激活祝福', equip: '装备装饰', interaction: '伙伴互动' };
+function RewardEntry({ entry, requests }: { entry: EngagementView['entries'][number]; requests: EngagementView['requests'] }) {
+    const { title, total, quantity } = entry.details;
+    const requestId = entry.sourceKey.split(':')[1];
+    const original = typeof total === 'number' ? undefined : requests.find(r => r.id === requestId);
+    const price = typeof total === 'number' ? total : original?.price;
+    return <small> · {typeof title === 'string' ? title : original?.title} {typeof quantity === 'number' ? quantity : original?.quantity ?? 1} 份{price != null && ` · 合计 ${price} 星币`}</small>;
+}
+
 export function EngagementBoard({ role, childOptions = [] }: {
     role: 'parent' | 'child';
     childOptions?: Children;
@@ -70,8 +79,11 @@ export function EngagementBoard({ role, childOptions = [] }: {
         try {
             const r = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, commandId: key }) });
             const v = await r.json();
-            if (!r.ok)
+            if (!r.ok) {
+                if (body.action === 'request-reward' && r.status >= 400 && r.status < 500)
+                    commandKeys.current.delete(signature);
                 throw new Error(v.error ?? '操作失败。');
+            }
             if (selection.current === selected) {
                 await refresh();
                 setNotice(success);
@@ -111,10 +123,37 @@ export function EngagementBoard({ role, childOptions = [] }: {
    {tab === 'shop' && <section className="growth-panel"><h2>星币小商店</h2><p>虚拟用品可以自主购买。成长来自完成任务，食物只提供互动。</p><div className="growth-item-grid">{shopItems.map(item => { const owned = item.type === 'decoration' && data.inventory.some(i => i.itemKey === item.key && i.quantity > 0); return <article key={item.key}><span className="item-icon">{item.type === 'boost' ? '✧' : item.type === 'food' ? '🍎' : item.key === 'star-room' ? '🌌' : item.key === 'scarf' ? '🧣' : '🌙'}</span><small>{item.type === 'decoration' ? '永久装饰' : item.type === 'boost' ? '7天成长效果' : '一次互动'}</small><h3>{item.name}</h3><p>{item.description}</p><strong>✦ {item.price} 星币</strong><button disabled={pending || owned || data.wallet.available < item.price} onClick={() => setConfirm({ title: `购买${item.name}？`, text: `${item.description} 花费 ${item.price} 星币，购买后可用 ${data.wallet.available - item.price} 星币。`, body: { action: 'buy', itemKey: item.key, expectedPrice: item.price }, notice: '已放入背包。祝福需要主动激活后才开始计时。' })}>{owned ? '已拥有' : data.wallet.available < item.price ? '星币不足' : '购买'}</button></article>; })}</div></section>}
    {tab === 'rewards' && <>
     {role === 'parent' && <section className="growth-panel"><h2>全家共享奖励设置</h2><p>名称、价格与领取规则由全家共用，不属于当前所选孩子。这里的孩子选择只影响余额和兑换记录。</p><Link className="secondary-button" href="/parent/rewards">管理全家奖励</Link></section>}
-    <section className="growth-panel"><h2>全家共用的奖励清单</h2><div className="growth-item-grid">{data.rewards.filter(r => r.active).map(r => <article key={r.id}><span className="item-icon">🎁</span><h3>{r.title}</h3><p>{r.description || '和家长一起约定兑现时间。'}</p><small>{r.repeatable ? '可重复兑换' : '每个孩子一次'}{r.weeklyLimit ? ` · 每周最多 ${r.weeklyLimit} 次` : ''}</small><strong>✦ {r.price} 星币</strong>{role === 'parent' ? <Link className="secondary-button" href="/parent/rewards">在全家奖励设置管理</Link> : <button disabled={pending || data.wallet.available < r.price || data.requests.some(q => q.rewardId === r.id && ['pending', 'approved'].includes(q.status))} onClick={() => setConfirm({ title: `申请${r.title}？`, text: `先冻结 ${r.price} 星币，家长批准后扣除；拒绝或取消会退回。`, body: { action: 'request-reward', rewardId: r.id, expectedPrice: r.price }, notice: '已申请，等待家长批准。' })}>申请兑换</button>}</article>)}</div>{!data.rewards.some(r => r.active) && <p>还没有可兑换的家庭奖励，请家长先添加。</p>}</section>
-    <section className="growth-panel"><h2>兑换进度</h2>{data.requests.map(r => <article key={r.id} className="reward-request"><div><h3>{r.title}</h3><p>{r.price} 星币 · {requestLabels[r.status]} · {time(r.createdAt)}</p>{r.note && <p>{r.note}</p>}</div><div className="growth-actions">{role === 'parent' && r.status === 'pending' && <><button disabled={pending} onClick={() => setConfirm({ title: '批准兑换？', text: `将正式扣除已冻结的 ${r.price} 星币。`, body: { action: 'decide-reward', id: r.id, decision: 'approve' } })}>批准</button><button className="secondary-button" disabled={pending} onClick={() => void send({ action: 'decide-reward', id: r.id, decision: 'reject' })}>拒绝并退回</button></>}{role === 'parent' && r.status === 'approved' && <button disabled={pending} onClick={() => setConfirm({ title: '确认已经兑现？', text: '请实际提供奖励后再标记完成。', body: { action: 'decide-reward', id: r.id, decision: 'complete' } })}>已兑现</button>}{(r.status === 'pending' || role === 'parent' && r.status === 'approved') && <button className="secondary-button" disabled={pending} onClick={() => setConfirm({ title: '取消兑换？', text: '本次冻结或扣除的星币会全部退回。', body: { action: 'decide-reward', id: r.id, decision: 'cancel' } })}>{r.status === 'approved' ? '取消并退款' : '取消申请'}</button>}</div></article>)}{!data.requests.length && <p>兑换申请会显示在这里。</p>}</section>
+    <section className="growth-panel">
+      <h2>全家共用的奖励清单</h2>
+      <div className="growth-item-grid">{data.rewards.filter(r => r.active).map(r =>
+        <RewardCard key={r.id} reward={r} data={data} role={role} pending={pending} onRequest={quantity => setConfirm({
+          title: `申请${r.title}？`,
+          text: `每份 ${r.price} 星币 × ${quantity} 份，合计 ${r.price * quantity} 星币。申请后先冻结 ${r.price * quantity} 星币，家长批准后扣除，拒绝或取消会全部退回。`,
+          body: { action: 'request-reward', rewardId: r.id, quantity, expectedPrice: r.price },
+          notice: '已申请，等待家长批准。',
+        })}/>
+      )}</div>
+      {!data.rewards.some(r => r.active) && <p>还没有可兑换的家庭奖励，请家长先添加。</p>}
+    </section>
+    <section className="growth-panel"><h2>兑换进度</h2>{data.requests.map(r => {
+      const summary = `${r.quantity ?? 1} 份 · 合计 ${r.price} 星币`;
+      function decide(decision: 'approve' | 'reject' | 'complete' | 'cancel', title: string, message: string) {
+        setConfirm({ title, text: `${r.title} · ${summary}。${message}`, body: { action: 'decide-reward', id: r.id, decision } });
+      }
+      return <article key={r.id} className="reward-request">
+        <div><h3>{r.title}</h3><p>{summary} · {requestLabels[r.status]} · {time(r.createdAt)}</p>{r.note && <p>{r.note}</p>}</div>
+        <div className="growth-actions">
+          {role === 'parent' && r.status === 'pending' && <>
+            <button disabled={pending} onClick={() => decide('approve', '批准兑换？', '将正式扣除已冻结的星币。')}>批准</button>
+            <button className="secondary-button" disabled={pending} onClick={() => decide('reject', '拒绝兑换？', '已冻结的星币会全部退回。')}>拒绝并退回</button>
+          </>}
+          {role === 'parent' && r.status === 'approved' && <button disabled={pending} onClick={() => decide('complete', '确认已经兑现？', '请提供全部奖励后再标记完成。')}>已兑现</button>}
+          {(r.status === 'pending' || role === 'parent' && r.status === 'approved') && <button className="secondary-button" disabled={pending} onClick={() => decide('cancel', '取消兑换？', '本次冻结或扣除的星币会全部退回。')}>{r.status === 'approved' ? '取消并退款' : '取消申请'}</button>}
+        </div>
+      </article>;
+    })}{!data.requests.length && <p>兑换申请会显示在这里。</p>}</section>
    </>}
-   {tab === 'history' && <section className="growth-panel"><h2>每一份努力都有记录</h2>{role === 'parent' && <details><summary>手动调整余额（必须填写原因）</summary><form className="growth-form" onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); setConfirm({ title: '确认调整余额？', text: `星币调整 ${f.get('coins')}，增加待投喂成长值 ${f.get('growth')}。原因：${f.get('reason')}`, body: { action: 'adjust-balance', coins: Number(f.get('coins')), growth: Number(f.get('growth')), reason: f.get('reason') } }); }}><div className="growth-form-row"><label>星币增减<input name="coins" type="number" min={-1000000} max={1000000} defaultValue={0} required/></label><label>增加成长值<input name="growth" type="number" min={0} max={1000000} defaultValue={0} required/></label></div><label>调整原因<input name="reason" maxLength={500} required/></label><button disabled={pending}>核对调整</button><small>不能扣除已冻结星币，也不减少宠物累计成长。</small></form></details>}<p className="muted">历史积分按1∶1保留为星币；投喂是成长值的转入，不会丢失累计成长。</p><div className="growth-ledger">{data.entries.map(e => <article key={e.id}><div><strong>{entryLabels[e.kind] ?? e.kind}</strong><small>{time(e.createdAt)}</small></div><p>{e.coins !== 0 && <span>{e.coins > 0 ? '+' : ''}{e.coins} 星币 </span>}{e.held !== 0 && <span>冻结 {e.held > 0 ? '+' : ''}{e.held} </span>}{e.growth !== 0 && <span>待投喂 {e.growth > 0 ? '+' : ''}{e.growth} </span>}{e.fed > 0 && <span>伙伴成长＋{e.fed}</span>}{e.kind==='achievement_reward'&&typeof e.details.title==='string'&&<small> · {e.details.title}　<Link href={`/${role==='child'?'child':'parent'}/achievement-rewards?requestId=${String(e.details.requestId)}`}>查看申请</Link></small>}{typeof e.details.reason === 'string'  && <small>原因：{e.details.reason}</small>}{e.details.itemKey ? ` · ${shopItems.find(i => i.key === e.details.itemKey)?.name ?? ''}` : ''}</p></article>)}</div>{!data.entries.length && <p>完成第一项任务，开启成长记录吧。</p>}</section>}
+   {tab === 'history' && <section className="growth-panel"><h2>每一份努力都有记录</h2>{role === 'parent' && <details><summary>手动调整余额（必须填写原因）</summary><form className="growth-form" onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); setConfirm({ title: '确认调整余额？', text: `星币调整 ${f.get('coins')}，增加待投喂成长值 ${f.get('growth')}。原因：${f.get('reason')}`, body: { action: 'adjust-balance', coins: Number(f.get('coins')), growth: Number(f.get('growth')), reason: f.get('reason') } }); }}><div className="growth-form-row"><label>星币增减<input name="coins" type="number" min={-1000000} max={1000000} defaultValue={0} required/></label><label>增加成长值<input name="growth" type="number" min={0} max={1000000} defaultValue={0} required/></label></div><label>调整原因<input name="reason" maxLength={500} required/></label><button disabled={pending}>核对调整</button><small>不能扣除已冻结星币，也不减少宠物累计成长。</small></form></details>}<p className="muted">历史积分按1∶1保留为星币；投喂是成长值的转入，不会丢失累计成长。</p><div className="growth-ledger">{data.entries.map(e => <article key={e.id}><div><strong>{entryLabels[e.kind] ?? e.kind}</strong><small>{time(e.createdAt)}</small></div><p>{e.coins !== 0 && <span>{e.coins > 0 ? '+' : ''}{e.coins} 星币 </span>}{e.held !== 0 && <span>冻结 {e.held > 0 ? '+' : ''}{e.held} </span>}{e.growth !== 0 && <span>待投喂 {e.growth > 0 ? '+' : ''}{e.growth} </span>}{e.fed > 0 && <span>伙伴成长＋{e.fed}</span>}{typeof e.details.rewardId === 'string' && <RewardEntry entry={e} requests={data.requests}/>}{e.kind==='achievement_reward'&&typeof e.details.title==='string'&&<small> · {e.details.title}　<Link href={`/${role==='child'?'child':'parent'}/achievement-rewards?requestId=${String(e.details.requestId)}`}>查看申请</Link></small>}{typeof e.details.reason === 'string'  && <small>原因：{e.details.reason}</small>}{e.details.itemKey ? ` · ${shopItems.find(i => i.key === e.details.itemKey)?.name ?? ''}` : ''}</p></article>)}</div>{!data.entries.length && <p>完成第一项任务，开启成长记录吧。</p>}</section>}
   </>}
   {editingHabit && <HabitEditor habit={editingHabit} pending={pending} error={error} onSave={send} onClose={() => setEditingHabit(null)}/> }
   {confirm && <div className="growth-modal-backdrop"><section className="growth-modal" role="dialog" aria-modal="true" aria-label={confirm.title}><h2>{confirm.title}</h2><p>{confirm.text}</p><div className="growth-actions"><button disabled={pending} onClick={() => void send(confirm.body, confirm.notice).then(ok => { if (ok)

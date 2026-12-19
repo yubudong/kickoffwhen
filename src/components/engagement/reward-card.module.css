@@ -1,0 +1,43 @@
+@media (max-width: 680px) {
+  .card {
+    grid-column: 1 / -1;
+  }
+}
+
+.stepper {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+}
+
+.card .stepper button, .card .stepper input {
+  width: 100%;
+  height: 44px;
+  padding: 0 4px;
+  margin: 0;
+  text-align: center;
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper input {
+  appearance: textfield;
+}
+
+.stepper input::-webkit-inner-spin-button,
+.stepper input::-webkit-outer-spin-button {
+  appearance: none;
+}
+
+.summary {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary .reason {
+  color: #8d4223;
+}

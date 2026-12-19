@@ -31,11 +31,12 @@ test('重复习惯到自主奖励、宠物投喂进化、虚拟购买祝福与�
     await expect(page.locator('.habit-row')).toContainText('每日阅读');
     await page.getByRole('button', { name: '家庭奖励', exact: true }).click();
     await page.getByRole('link', { name: '管理全家奖励', exact: true }).click();
-    await page.getByLabel('奖励名称').fill('周末一起看电影');
-    await page.getByLabel('所需星币').fill('20');
-    await page.getByLabel('每个孩子每周限次').fill('1');
+    await page.getByLabel('奖励名称').fill('电子产品时长');
+    await page.getByLabel('奖励说明').fill('1 星币兑换 1 分钟');
+    await page.getByLabel('所需星币').fill('1');
+    await page.getByLabel('每个孩子每周限次').fill('5');
     await page.getByRole('button', { name: '添加奖励' }).click();
-    await expect(page.locator('.growth-item-grid')).toContainText('周末一起看电影');
+    await expect(page.locator('.growth-item-grid')).toContainText('电子产品时长');
     const pairing = await page.evaluate(async () => { const { children } = await (await fetch('/api/parent/children')).json(); const r = await fetch('/api/parent/devices/pairing-code', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ childIds: [children[0].id] }) }); return (await r.json()).code as string; });
     const childContext = await browser.newContext({ extraHTTPHeaders: { 'x-forwarded-for': uniqueTestIp() } });
     const child = await childContext.newPage();
@@ -126,10 +127,25 @@ test('重复习惯到自主奖励、宠物投喂进化、虚拟购买祝福与�
         await child.screenshot({ path: `${testInfo.outputDir}/companion-male-${testInfo.project.name}.png`, fullPage: true });
         expect(await child.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await child.getByRole('button', { name: '家庭奖励', exact: true }).click();
-        await child.getByRole('button', { name: '申请兑换', exact: true }).click();
+        const quantity = child.getByLabel('电子产品时长兑换数量', { exact: true });
+        const apply = child.getByRole('button', { name: '申请兑换', exact: true });
+        await expect(quantity).toHaveValue('1');
+        await quantity.fill('6');
+        await expect(apply).toBeDisabled();
+        await quantity.fill('4');
+        await child.getByRole('button', { name: '增加电子产品时长兑换数量' }).click();
+        await expect(quantity).toHaveValue('5');
+        await expect(child.locator('.growth-item-grid')).toContainText('合计 5 星币');
+        await child.locator('.growth-item-grid').screenshot({ path: `${testInfo.outputDir}/reward-quantity.png` });
+        expect(await child.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        await apply.click();
+        await expect(child.getByRole('dialog')).toContainText('5 星币');
         await child.getByRole('dialog').getByRole('button', { name: '确认', exact: true }).click();
         await expect(child.locator('.reward-request')).toContainText('等待批准');
+        await expect(apply).toBeDisabled();
         await page.goto('/parent');
+        await expect(page.locator('.reward-request')).toContainText(/5\s*份/);
+        await expect(page.locator('.reward-request')).toContainText('5 星币');
         await page.locator('.reward-request').getByRole('button', { name: '批准', exact: true }).click();
         await page.getByRole('dialog').getByRole('button', { name: '确认', exact: true }).click();
         await expect(page.locator('.reward-request')).toContainText('待兑现');
@@ -139,7 +155,7 @@ test('重复习惯到自主奖励、宠物投喂进化、虚拟购买祝福与�
         await child.reload();
         await child.getByRole('button', { name: '家庭奖励', exact: true }).click();
         await expect(child.locator('.reward-request')).toContainText('已兑现');
-        await expect(child.locator('.growth-balances')).toContainText('18');
+        await expect(child.locator('.growth-balances')).toContainText('33');
         await page.goto('/parent/growth');
         await page.getByRole('button', { name: '我的伙伴', exact: true }).click();
         await page.getByText('更换伙伴（家长操作）', { exact: true }).click();
@@ -175,7 +191,7 @@ test('重复习惯到自主奖励、宠物投喂进化、虚拟购买祝福与�
             await child.getByLabel('展示年龄', { exact: true }).selectOption('1');
             await expect(maleForms.getByRole('button', { name: '男性形态', exact: true })).toBeDisabled();
             const preserved = await child.evaluate(async () => (await fetch('/api/child/engagement')).json());
-            expect(preserved.pet.stage).toBe(4); expect(preserved.wallet.fed).toBe(1800); expect(preserved.wallet.coins).toBe(18);
+            expect(preserved.pet.stage).toBe(4); expect(preserved.wallet.fed).toBe(1800); expect(preserved.wallet.coins).toBe(33);
         }
 
 
