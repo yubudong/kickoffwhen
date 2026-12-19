@@ -35,7 +35,15 @@ export function createEngagementService(database: Database = db, clock: () => Da
                 const future = versions.filter(v => v.habitId === h.id && v.effectiveFrom > today).sort((a,b) => b.version-a.version)[0];
                 return { ...effectiveHabit(h, versions, today), pendingChange: !h.stoppedOn && future ? { config: future.config, effectiveFrom: future.effectiveFrom } : null };
             });
-            return { wallet: { ...wallet, available: wallet.coins - wallet.held }, pet: pet ?? null, habits: resolved, inventory: await tx.select().from(inventories).where(scoped(inventories)), boosts: await tx.select().from(growthBoosts).where(scoped(growthBoosts)), memories: await tx.select().from(companionMemories).where(scoped(companionMemories)).orderBy(asc(companionMemories.stage)), entries: await tx.select().from(growthEntries).where(scoped(growthEntries)).orderBy(desc(growthEntries.createdAt)).limit(100), rewards: await tx.select().from(familyRewards).where(eq(familyRewards.familyId, scope.familyId)).orderBy(asc(familyRewards.createdAt)), requests: await tx.select().from(rewardRequests).where(scoped(rewardRequests)).orderBy(desc(rewardRequests.createdAt)), shop: shopItems, now: clock().toISOString() };
+            const requests = await tx.select().from(rewardRequests).where(scoped(rewardRequests)).orderBy(desc(rewardRequests.createdAt));
+            const rewards = await tx.select().from(familyRewards).where(eq(familyRewards.familyId, scope.familyId)).orderBy(asc(familyRewards.createdAt));
+            const week = weekOf(today);
+            const used = new Map<string, number>();
+            for (const request of requests) {
+                if (request.week === week && counted.includes(request.status))
+                    used.set(request.rewardId, (used.get(request.rewardId) ?? 0) + request.quantity);
+            }
+            return { wallet: { ...wallet, available: wallet.coins - wallet.held }, pet: pet ?? null, habits: resolved, inventory: await tx.select().from(inventories).where(scoped(inventories)), boosts: await tx.select().from(growthBoosts).where(scoped(growthBoosts)), memories: await tx.select().from(companionMemories).where(scoped(companionMemories)).orderBy(asc(companionMemories.stage)), entries: await tx.select().from(growthEntries).where(scoped(growthEntries)).orderBy(desc(growthEntries.createdAt)).limit(100), rewards: rewards.map(r => ({ ...r, remainingThisWeek: r.weeklyLimit === null ? null : Math.max(0, r.weeklyLimit - (used.get(r.id) ?? 0)) })), requests, shop: shopItems, now: clock().toISOString() };
         });
     }
     async function createHabit(actor: Actor, input: unknown) {
@@ -288,28 +296,39 @@ export function createEngagementService(database: Database = db, clock: () => Da
         });
     }
     async function requestReward(actor: Actor, input: unknown) {
-        const v = z.object({ childId: uuid.optional(), rewardId: uuid, commandId: uuid, expectedPrice: z.number().int().optional() }).parse(input);
+        const v = z.object({ childId: uuid.optional(), rewardId: uuid, commandId: uuid, quantity: z.number().int().positive().max(2_000_000_000).default(1), expectedPrice: z.number().int().optional() }).parse(input);
         const scope = scopeFor(actor, v.childId);
         return database.transaction(async (tx) => {
-            await lockWallet(tx, scope);
+            const wallet = await lockWallet(tx, scope);
             const [existing] = await tx.select().from(rewardRequests).where(and(eq(rewardRequests.childId, scope.childId), eq(rewardRequests.commandId, v.commandId)));
-            if (existing)
+            if (existing) {
+                if (existing.rewardId !== v.rewardId || existing.quantity !== v.quantity ||
+                    (v.expectedPrice !== undefined && existing.price / existing.quantity !== v.expectedPrice))
+                    throw new Error('COMMAND_CONFLICT');
                 return existing;
+            }
             const [reward] = await tx.select().from(familyRewards).where(and(eq(familyRewards.id, v.rewardId), eq(familyRewards.familyId, scope.familyId), eq(familyRewards.active, true))).for('update');
             if (!reward)
                 throw new Error('NOT_FOUND');
             if (v.expectedPrice !== undefined && v.expectedPrice !== reward.price)
                 throw new Error('PRICE_CHANGED');
+            if (!reward.repeatable && v.quantity !== 1)
+                throw new Error('INVALID_QUANTITY');
             const previous = await tx.select().from(rewardRequests).where(and(eq(rewardRequests.childId, scope.childId), eq(rewardRequests.rewardId, reward.id)));
             if (previous.some(r => ['pending', 'approved'].includes(r.status)))
                 throw new Error('REQUEST_EXISTS');
             if (!reward.repeatable && previous.some(r => r.status === 'completed'))
                 throw new Error('REWARD_USED');
             const week = weekOf(todayShanghai(clock()));
-            if (reward.weeklyLimit && previous.filter(r => r.week === week && counted.includes(r.status)).length >= reward.weeklyLimit)
+            const used = previous.filter(r => r.week === week && counted.includes(r.status)).reduce((sum, r) => sum + r.quantity, 0);
+            if (reward.weeklyLimit && used + v.quantity > reward.weeklyLimit)
                 throw new Error('WEEKLY_LIMIT');
-            const [row] = await tx.insert(rewardRequests).values({ ...scope, rewardId: reward.id, commandId: v.commandId, title: reward.title, price: reward.price, week, createdAt: clock() }).returning();
-            await changeWallet(tx, scope, 'request:' + row.id, 'hold', { held: reward.price }, { rewardId: reward.id, title: reward.title });
+            // Store the whole order cost so every decision uses the original amount after a price edit.
+            const price = reward.price * v.quantity;
+            if (price > wallet.coins - wallet.held)
+                throw new Error('INSUFFICIENT_BALANCE');
+            const [row] = await tx.insert(rewardRequests).values({ ...scope, rewardId: reward.id, commandId: v.commandId, title: reward.title, price, quantity: v.quantity, week, createdAt: clock() }).returning();
+            await changeWallet(tx, scope, 'request:' + row.id, 'hold', { held: price }, { rewardId: reward.id, title: reward.title, quantity: row.quantity, unitPrice: reward.price, total: price });
             return row;
         });
     }
@@ -333,7 +352,7 @@ export function createEngagementService(database: Database = db, clock: () => Da
             if (!allowed)
                 throw new Error('INVALID_STATE');
             const delta = v.decision === 'approve' ? { coins: -r.price, held: -r.price } : r.status === 'pending' ? { held: -r.price } : v.decision === 'cancel' ? { coins: r.price } : {};
-            await changeWallet(tx, scope, 'request:' + r.id + ':' + v.decision, v.decision, delta, { rewardId: r.rewardId, note: v.note });
+            await changeWallet(tx, scope, 'request:' + r.id + ':' + v.decision, v.decision, delta, { rewardId: r.rewardId, title: r.title, quantity: r.quantity, unitPrice: r.price / r.quantity, total: r.price, note: v.note });
             await tx.update(rewardRequests).set({ status, note: v.note, updatedAt: clock() }).where(eq(rewardRequests.id, r.id));
         });
     }

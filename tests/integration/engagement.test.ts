@@ -63,3 +63,80 @@ test('限时祝福购买不激活，主动激活从当前算七天，同种续�
 test('永久装饰不能重复买，消费与装备保留账本且不能跨孩子使用', () => withDatabaseRollback(async (tx) => { const { child, scope, sibling } = await setup(tx); const s = createEngagementService(tx); await changeWallet(tx, scope, 'fixture', 'fixture', { coins: 100 }); await s.choosePet(child, { species: 'phoenix', name: '星星' }); await s.buy(child, { commandId: crypto.randomUUID(), itemKey: 'scarf' }); await expect(s.buy(child, { commandId: crypto.randomUUID(), itemKey: 'scarf' })).rejects.toThrow('ALREADY_OWNED'); await s.useItem(child, { commandId: crypto.randomUUID(), itemKey: 'scarf' }); expect((await s.list(child)).pet?.equipped.charm).toBe('scarf'); await expect(s.useItem({ ...child, childId: sibling.id }, { commandId: crypto.randomUUID(), itemKey: 'scarf' })).rejects.toThrow('ITEM_NOT_OWNED'); }));
 test('现实奖励冻结防超花，申请保存价格，批准扣款与取消退款均幂等', () => withDatabaseRollback(async (tx) => { const { parent, child, scope } = await setup(tx); const s = createEngagementService(tx); await changeWallet(tx, scope, 'fixture', 'fixture', { coins: 50 }); const r = await s.saveReward(parent, { commandId: crypto.randomUUID(), title: '一起看电影', price: 40 }); const request = { commandId: crypto.randomUUID(), rewardId: r!.id }; const row = await s.requestReward(child, request); await s.requestReward(child, request); expect((await s.list(child)).wallet).toMatchObject({ coins: 50, held: 40, available: 10 }); await expect(s.buy(child, { commandId: crypto.randomUUID(), itemKey: 'focus' })).rejects.toThrow('INSUFFICIENT_BALANCE'); await s.saveReward(parent, { id: r!.id, commandId: crypto.randomUUID(), title: '一起看电影', price: 45 }); await s.decideReward(parent, { id: row!.id, decision: 'approve' }); await s.decideReward(parent, { id: row!.id, decision: 'approve' }); expect((await s.list(child)).wallet).toMatchObject({ coins: 10, held: 0 }); await expect(s.decideReward(child, { id: row!.id, decision: 'cancel' })).rejects.toThrow('INVALID_STATE'); await s.decideReward(parent, { id: row!.id, decision: 'cancel', note: '改天再约' }); await s.decideReward(parent, { id: row!.id, decision: 'cancel' }); expect((await s.list(child)).wallet.coins).toBe(50); expect((await tx.select().from(rewardRequests).where(eq(rewardRequests.id, row!.id)))[0].price).toBe(40); }));
 test('每周兑换上限按申请周，取消释放次数，单次奖励完成不能再申请', () => withDatabaseRollback(async (tx) => { const { parent, child, scope } = await setup(tx); const s = createEngagementService(tx); await changeWallet(tx, scope, 'fixture', 'fixture', { coins: 100 }); const r = await s.saveReward(parent, { commandId: crypto.randomUUID(), title: '选择晚餐', price: 5, weeklyLimit: 1 }); const request = () => s.requestReward(child, { commandId: crypto.randomUUID(), rewardId: r!.id }); const a = await request(); await s.decideReward(child, { id: a!.id, decision: 'cancel' }); const b = await request(); await s.decideReward(parent, { id: b!.id, decision: 'approve' }); await s.decideReward(parent, { id: b!.id, decision: 'complete' }); await expect(request()).rejects.toThrow('WEEKLY_LIMIT'); }));
+
+test('多份奖励按申请总价冻结、审批和退款，同一命令不能更改份数或奖励', () => withDatabaseRollback(async tx => {
+    const { parent, child, scope } = await setup(tx);
+    const s = createEngagementService(tx);
+    await changeWallet(tx, scope, 'fixture', 'fixture', { coins: 50 });
+    const reward = await s.saveReward(parent, { commandId: crypto.randomUUID(), title: '故事时间', price: 12 });
+    const other = await s.saveReward(parent, { commandId: crypto.randomUUID(), title: '桌游时间', price: 12 });
+    const command = { commandId: crypto.randomUUID(), rewardId: reward!.id, quantity: 3, expectedPrice: 12 };
+    const { id } = (await s.requestReward(child, command))!;
+    await expect(s.requestReward(child, command)).resolves.toMatchObject({ id, quantity: 3, price: 36 });
+    await expect(s.requestReward(child, { ...command, quantity: 2 })).rejects.toThrow('COMMAND_CONFLICT');
+    await expect(s.requestReward(child, { ...command, rewardId: other!.id })).rejects.toThrow('COMMAND_CONFLICT');
+    const pending = await s.list(child);
+    expect(pending.requests).toMatchObject([{ id, quantity: 3, price: 36, status: 'pending' }]);
+    expect(pending.wallet).toMatchObject({ coins: 50, held: 36, available: 14 });
+    await expect(s.requestReward(child, { commandId: crypto.randomUUID(), rewardId: other!.id, quantity: 2 })).rejects.toThrow('INSUFFICIENT_BALANCE');
+    expect((await s.list(child)).requests).toHaveLength(1);
+
+    await s.saveReward(parent, { id: reward!.id, commandId: crypto.randomUUID(), title: '故事时间', price: 15 });
+    await s.decideReward(parent, { id, decision: 'approve' });
+    await s.decideReward(parent, { id, decision: 'approve' });
+    expect((await s.list(child)).wallet).toMatchObject({ coins: 14, held: 0, available: 14 });
+    await s.decideReward(parent, { id, decision: 'cancel' });
+    await s.decideReward(parent, { id, decision: 'cancel' });
+    const cancelled = await s.list(child);
+    expect(cancelled.wallet).toMatchObject({ coins: 50, held: 0, available: 50 });
+    expect(cancelled.requests).toMatchObject([{ id, quantity: 3, price: 36, status: 'cancelled' }]);
+}));
+
+test('周限额累计申请份数，退回和撤销全额解冻并恢复份额，跨周重置', () => withDatabaseRollback(async tx => {
+    const { parent, child, scope } = await setup(tx);
+    let now = new Date('2026-11-24T08:00:00Z');
+    const s = createEngagementService(tx, () => now);
+    await changeWallet(tx, scope, 'fixture', 'fixture', { coins: 100 });
+    const reward = await s.saveReward(parent, { commandId: crypto.randomUUID(), title: '选点心', price: 5, weeklyLimit: 5 });
+    const request = (quantity: number) => s.requestReward(child, { commandId: crypto.randomUUID(), rewardId: reward!.id, quantity });
+    const remaining = async () => (await s.list(child)).rewards.find(r => r.id === reward!.id)!.remainingThisWeek;
+    await expect(request(6)).rejects.toThrow('WEEKLY_LIMIT');
+    for (const decision of ['reject', 'cancel'] as const) {
+        const { id } = (await request(3))!;
+        expect(await remaining()).toBe(2);
+        expect((await s.list(child)).wallet).toMatchObject({ coins: 100, held: 15, available: 85 });
+        await s.decideReward(decision === 'reject' ? parent : child, { id, decision });
+        expect(await remaining()).toBe(5);
+        expect((await s.list(child)).wallet).toMatchObject({ coins: 100, held: 0, available: 100 });
+    }
+    const { id } = (await request(3))!;
+    await s.decideReward(parent, { id, decision: 'approve' });
+    expect(await remaining()).toBe(2);
+    await s.decideReward(parent, { id, decision: 'complete' });
+    expect(await remaining()).toBe(2);
+    await expect(request(3)).rejects.toThrow('WEEKLY_LIMIT');
+    await request(2);
+    expect(await remaining()).toBe(0);
+    now = new Date('2026-12-01T08:00:00Z');
+    expect(await remaining()).toBe(5);
+}));
+
+test('兑换份数必须为正整数，一次性奖励只允许一份，旧请求默认一份', () => withDatabaseRollback(async tx => {
+    const { parent, child, scope } = await setup(tx);
+    const s = createEngagementService(tx);
+    await changeWallet(tx, scope, 'fixture', 'fixture', { coins: 100 });
+    const repeatable = await s.saveReward(parent, { commandId: crypto.randomUUID(), title: '讲故事', price: 5 });
+    for (const quantity of [0, -1, 1.5]) {
+        await expect(s.requestReward(child, { commandId: crypto.randomUUID(), rewardId: repeatable!.id, quantity })).rejects.toThrow();
+    }
+    const once = await s.saveReward(parent, { commandId: crypto.randomUUID(), title: '生日礼物', price: 20, repeatable: false });
+    const legacy = { commandId: crypto.randomUUID(), rewardId: once!.id };
+    await expect(s.requestReward(child, { ...legacy, quantity: 2 })).rejects.toThrow('INVALID_QUANTITY');
+    expect((await s.list(child)).requests).toHaveLength(0);
+    const { id } = (await s.requestReward(child, legacy))!;
+    await expect(s.requestReward(child, { ...legacy, quantity: 1 })).resolves.toMatchObject({ id, quantity: 1, price: 20 });
+    expect((await s.list(child)).wallet).toMatchObject({ coins: 100, held: 20, available: 80 });
+    await s.decideReward(parent, { id, decision: 'approve' });
+    await s.decideReward(parent, { id, decision: 'complete' });
+    await expect(s.requestReward(child, { ...legacy, commandId: crypto.randomUUID() })).rejects.toThrow('REWARD_USED');
+}));
