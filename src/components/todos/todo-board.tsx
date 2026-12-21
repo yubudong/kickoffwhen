@@ -93,20 +93,28 @@ export function TodoBoard({ role, childOptions = [], childName }: {
         requestGuard.current.select(viewKey);
         const controller = new AbortController();
         let timer: number | undefined;
+        let running = false;
         const run = async () => {
+            if (document.visibilityState !== 'visible' || running) return;
+            running = true;
             try { await refresh(controller.signal); }
             catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : '加载失败'); }
-            finally { if (!controller.signal.aborted) timer = window.setTimeout(run, 5000); }
+            finally { running = false; if (!controller.signal.aborted) timer = window.setTimeout(run, 5000); }
         };
         void run();
-        return () => { controller.abort(); window.clearTimeout(timer); };
+        const onVisible = () => { if (document.visibilityState === 'visible') { window.clearTimeout(timer); void run(); } };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => { controller.abort(); window.clearTimeout(timer); document.removeEventListener('visibilitychange', onVisible); };
     }, [refresh, viewKey]);
-    async function send(body: FormData | Record<string, unknown>) { setPending(true); setError(''); try {
+    async function send(body: FormData | Record<string, unknown>, quiet = false) { setPending(true); setError(''); try {
         const r = await fetch(endpoint, { method: 'POST', ...(body instanceof FormData ? { body } : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }) });
         const v = await r.json();
         if (!r.ok)
             throw new Error(v.error ?? '操作未成功');
-        await refresh();
+        if (quiet)
+            void refresh().catch((e) => setError(e instanceof Error ? e.message : '刷新清单失败'));
+        else
+            await refresh();
         return true;
     }
     catch (e) {
@@ -126,7 +134,7 @@ export function TodoBoard({ role, childOptions = [], childName }: {
         data.set('id', t.id); data.set('date', t.date); data.set('number', String(t.submissionNumber));
         return send(data);
     }
-    async function review(event: FormEvent<HTMLFormElement>, t: Task) { event.preventDefault(); const v = new FormData(event.currentTarget); const decision = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value'); await send({ action: 'review', id: t.id, number: t.submissionNumber, decision, expectedUpdatedAt:t.updatedAt, bonus: Number(v.get('bonus') ?? 0), note: String(v.get('note') ?? '') }); }
+    async function review(event: FormEvent<HTMLFormElement>, t: Task) { event.preventDefault(); const v = new FormData(event.currentTarget); const decision = (event.nativeEvent as SubmitEvent).submitter?.getAttribute('value'); const bonus = Number(v.get('bonus') ?? 0); const note = String(v.get('note') ?? ''); const ok = await send({ action: 'review', id: t.id, number: t.submissionNumber, decision, expectedUpdatedAt: t.updatedAt, bonus, note }, true); if (!ok || !decision) return; setData(current => ({ ...current, tasks: current.tasks.map(task => task.id === t.id ? { ...task, status: decision as Task['status'], points: decision === 'approved' ? (t.rewardCoins ?? 1) + bonus : task.points, reviewNote: note || task.reviewNote } : task) })); setSelectedId(null); }
     async function update(event: FormEvent<HTMLFormElement>, t: Task) {
         event.preventDefault();
         if (!editingTodo || editingTodo.id !== t.id) return;
@@ -266,10 +274,10 @@ function ReviewForm({ base = 1, pending, onSubmit }: {
     base?: number;
     pending: boolean;
     onSubmit: (e: FormEvent<HTMLFormElement>) => void;
-}) { const [bonus, setBonus] = useState(0); return <form className="todo-review" onSubmit={onSubmit}><label>奖励积分<input type="number" name="bonus" min={0} max={10000} step={1} value={bonus} onChange={e => setBonus(Number(e.target.value))} required/></label><small>基础 {base} 星币＋奖励 {bonus || 0} 星币</small><label>审核意见<textarea name="note" maxLength={2000} placeholder="退回时必填" rows={2}/></label><button disabled={pending} name="decision" value="approved">通过并发放 {base + (bonus || 0)} 星币</button><button disabled={pending} name="decision" value="rejected" className="secondary-button">退回，不发积分</button></form>; }
+}) { const [bonus, setBonus] = useState(0); return <form className="todo-review" onSubmit={onSubmit}><label>奖励积分<input type="number" name="bonus" min={0} max={10000} step={1} value={bonus} onChange={e => setBonus(Number(e.target.value))} required/></label><small>基础 {base} 星币＋奖励 {bonus || 0} 星币</small><label>审核意见<textarea name="note" maxLength={2000} placeholder="退回时必填" rows={2}/></label><button disabled={pending} name="decision" value="approved">{pending ? '正在发放…' : `通过并发放 ${base + (bonus || 0)} 星币`}</button><button disabled={pending} name="decision" value="rejected" className="secondary-button">{pending ? '正在退回…' : '退回，不发积分'}</button></form>; }
 function Evidence({ attachment }: {
     attachment: {
         id: string;
         mimeType: string;
     };
-}) { const url = `/api/todo-attachments/${attachment.id}`; return <div className="todo-evidence">{attachment.mimeType.startsWith('image/') ? <a href={url} target="_blank" rel="noreferrer"><Image unoptimized width={400} height={300} style={{ height: "auto", objectFit: "contain" }} src={url} alt="完成任务的图片"/></a> : attachment.mimeType.startsWith('audio/') ? <audio controls preload="metadata" src={url}/> : <video controls preload="metadata" src={url}/>}</div>; }
+}) { const url = `/api/todo-attachments/${attachment.id}`; return <div className="todo-evidence">{attachment.mimeType.startsWith('image/') ? <a href={url} target="_blank" rel="noreferrer"><Image unoptimized fetchPriority="low" width={400} height={300} style={{ height: "auto", objectFit: "contain" }} src={url} alt="完成任务的图片"/></a> : attachment.mimeType.startsWith('audio/') ? <audio controls preload="metadata" src={url}/> : <video controls preload="metadata" src={url}/>}</div>; }
